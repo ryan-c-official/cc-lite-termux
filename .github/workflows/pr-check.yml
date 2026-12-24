@@ -32,7 +32,7 @@ jobs:
 
       - name: Build freestanding shims (cross)
         run: |
-          SKIP_LAUNCHER=1 CC=aarch64-linux-gnu-gcc LINKER=aarch64-linux-gnu-ld bash scripts/build-shims.sh "$RUNNER_TEMP/shims"
+          SKIP_LAUNCHER=1 CC=aarch64-linux-gnu-gcc LINKER=aarch64-linux-gnu-ld EXTRA_CFLAGS=-Wno-missing-attributes bash scripts/build-shims.sh "$RUNNER_TEMP/shims"
           file "$RUNNER_TEMP/shims/"*.so
 
       - name: Launcher version smoke
