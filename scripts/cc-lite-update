@@ -102,6 +102,10 @@ refresh_launcher() {
   mkdir -p "$unpack"
   tar -xzf "$asset" -C "$unpack" || { say "could not unpack launcher release"; rm -f "$meta" "$asset"; return 0; }
   [ -f "$unpack/bin/cc-lite" ] && install -m 0755 "$unpack/bin/cc-lite" "$ROOT/bin/cc-lite"
+  if [ -f "$unpack/bin/cc-switch" ]; then
+    mkdir -p "$PREFIX/bin"
+    install -m 0755 "$unpack/bin/cc-switch" "$PREFIX/bin/cc-switch"
+  fi
   [ -d "$unpack/shims" ] && cp -f "$unpack/shims/"*.so "$SHIMS/" 2>/dev/null || true
   if [ -d "$unpack/scripts" ]; then
     for f in "$unpack/scripts/"*; do

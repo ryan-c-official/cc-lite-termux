@@ -79,6 +79,7 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage/bin" "$stage/shims" "$stage/scripts"
           install -m 0755 bin/cc-lite "$stage/bin/cc-lite"
+          install -m 0755 bin/cc-switch "$stage/bin/cc-switch"
           install -m 0755 scripts/cc-lite-update scripts/patch-binary.sh scripts/check-version.sh scripts/smoke.sh "$stage/scripts/"
           cp shims/*.so "$stage/shims/"
           install -m 0644 install.sh LICENSE "$stage/"

@@ -92,6 +92,9 @@ done
 
 install -m 0755 "$ROOT/bin/cc-lite" "$PREFIX/bin/claude"
 ln -sfn claude "$PREFIX/bin/cc-lite"
+if [ -f "$ROOT/bin/cc-switch" ]; then
+  install -m 0755 "$ROOT/bin/cc-switch" "$PREFIX/bin/cc-switch"
+fi
 
 # --- 3. Native settings -------------------------------------------------------
 merge_settings() {

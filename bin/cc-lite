@@ -112,6 +112,11 @@ setup_env() {
     tz="$(getprop persist.sys.timezone 2>/dev/null || true)"
     [ -n "$tz" ] && export TZ="$tz"
   fi
+  # Endpoint profile written by cc-switch (managed ANTHROPIC_* keys only).
+  ep_env="${CC_LITE_ENDPOINT_ENV:-$HOME/.config/cc-lite/active.env}"
+  if [ -f "$ep_env" ]; then
+    . "$ep_env"
+  fi
 }
 
 case "${1:-}" in

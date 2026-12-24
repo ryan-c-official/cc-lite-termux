@@ -46,6 +46,20 @@ Under the hood it sets three things so Claude behaves on Android: a `uname` shim
 
 The `~/.claude/settings.json` gets two keys merged in: `autoUpdates: false`, or Anthropic's own updater will replace the patched binary with a stock one, and an `LD_PRELOAD` line so the bionic shell shim keeps catching Claude's tool re-execs for child processes.
 
+## Pointing it at another endpoint
+
+`cc-switch` is installed alongside the launcher. It stores profiles in `~/.config/cc-lite/profiles/` and writes the active one to `active.env`, which the launcher sources before starting Claude. No shell reload, no editing `settings.json`, and switching only affects new `claude` launches.
+
+```bash
+cc-switch add work --base-url https://gateway.example.com --token @WORK_TOKEN --model claude-sonnet-4-5
+cc-switch use work
+cc-switch test            # one request to check endpoint and credentials
+cc-switch list
+cc-switch off             # back to Anthropic's endpoint
+```
+
+Profiles are plain `KEY=VALUE` files (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, the `ANTHROPIC_DEFAULT_*_MODEL` trio, and a few others). A value of `@NAME` reads `$NAME` from the environment at launch instead of storing the secret. `cc-switch add` without flags asks for each field. Because the launcher replaces every managed `ANTHROPIC_*` variable, a profile can't accidentally inherit a stale key from your shell.
+
 ## Things that don't work
 
 The MCP browser bridge writes to a hardcoded `/tmp` socket. Termux has no writable `/tmp`, so that one feature stays broken (upstream issue #15637). Everything else is fine.
