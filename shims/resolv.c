@@ -10,6 +10,7 @@
  * no -ldl, so the object carries no DT_NEEDED and loads under glibc's ld.so.
  * RESOLV_SRC/RESOLV_DST are baked in at compile time.
  */
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdarg.h>
 
