@@ -33,7 +33,7 @@ compile_shim() {
   name="$1"
   shift
   "$CC" -c -O2 -Wall -Wextra -Werror -fPIC -fno-stack-protector "$@" \
-    -o "$build/$name.o" "$root/shims/$name.c"
+    -Wno-missing-attributes -o "$build/$name.o" "$root/shims/$name.c"
   "$LINKER" -shared -o "$out/$name.so" "$build/$name.o"
 }
 
