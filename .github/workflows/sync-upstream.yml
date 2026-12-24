@@ -1,0 +1,46 @@
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only report whether a release is needed"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      needs_release: ${{ steps.check.outputs.needs_release }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare upstream manifest with latest release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-version.sh --release | tee "$RUNNER_TEMP/check.txt"
+          source "$RUNNER_TEMP/check.txt" 2>/dev/null || true
+          version="$(grep '^version=' "$RUNNER_TEMP/check.txt" | cut -d= -f2)"
+          needs="$(grep '^needs_release=' "$RUNNER_TEMP/check.txt" | cut -d= -f2)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "needs_release=$needs" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.needs_release == 'true' && github.event.inputs.dry_run != 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      create_release: true

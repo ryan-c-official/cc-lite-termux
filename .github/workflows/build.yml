@@ -1,0 +1,156 @@
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Claude Code version to build (empty = upstream latest)"
+        required: false
+        type: string
+        default: ""
+      create_release:
+        description: "Create a GitHub release after the smoke tests pass"
+        required: false
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Claude Code version to build (empty = upstream latest)"
+        required: false
+        type: string
+        default: ""
+      create_release:
+        description: "Create a GitHub release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            version="$(curl --max-time 20 -fsSL https://downloads.claude.ai/claude-code-releases/latest | tr -d '[:space:]')"
+          fi
+          [ -n "$version" ] || { echo "could not resolve upstream version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "cc-lite build for claude $version"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Build shims inside Termux
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/workspace" -w /workspace \
+            -e TERMUX_VERSION=docker \
+            termux/termux-docker:aarch64 bash -lc '
+              set -euo pipefail
+              yes | pkg update >/dev/null 2>&1 || true
+              pkg install -y clang >/dev/null
+              bash scripts/build-shims.sh shims
+            '
+          ls -l shims
+
+      - name: Package release tarball
+        id: pack
+        run: |
+          set -euo pipefail
+          version="${{ steps.ver.outputs.version }}"
+          stage="$RUNNER_TEMP/stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/bin" "$stage/shims" "$stage/scripts"
+          install -m 0755 bin/cc-lite "$stage/bin/cc-lite"
+          install -m 0755 scripts/cc-lite-update scripts/patch-binary.sh scripts/check-version.sh scripts/smoke.sh "$stage/scripts/"
+          cp shims/*.so "$stage/shims/"
+          install -m 0644 install.sh LICENSE "$stage/"
+          printf '%s\n' "$version" > "$stage/VERSION"
+          mkdir -p dist
+          tar -czf "dist/cc-lite-${version}.tar.gz" -C "$stage" .
+          sha256sum "dist/cc-lite-${version}.tar.gz" | tee "dist/cc-lite-${version}.tar.gz.sha256"
+          echo "sha256=$(awk '{print $1}' "dist/cc-lite-${version}.tar.gz.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test native lane inside Termux
+        run: |
+          set -euo pipefail
+          version="${{ steps.ver.outputs.version }}"
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/workspace" -w /workspace \
+            -e TERMUX_VERSION=docker \
+            termux/termux-docker:aarch64 bash -lc '
+              set -euo pipefail
+              yes | pkg update >/dev/null 2>&1 || true
+              pkg install -y glibc-repo >/dev/null
+              pkg install -y glibc-runner patchelf-glibc jq curl tar coreutils clang >/dev/null
+              bash termux/smoke-install.sh /workspace/dist/cc-lite-'"$version"'.tar.gz '"$version"' native
+            '
+
+      - name: Smoke test js lane inside Termux
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/workspace" -w /workspace \
+            -e TERMUX_VERSION=docker \
+            termux/termux-docker:aarch64 bash -lc '
+              set -euo pipefail
+              yes | pkg update >/dev/null 2>&1 || true
+              pkg install -y glibc-repo >/dev/null
+              pkg install -y glibc-runner patchelf-glibc jq curl tar coreutils clang nodejs-lts >/dev/null
+              bash termux/smoke-install.sh /workspace/dist/cc-lite-'"${{ steps.ver.outputs.version }}"'.tar.gz 2.1.112 js
+            '
+
+      - name: Attest build provenance
+        if: ${{ inputs.create_release }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/cc-lite-${{ steps.ver.outputs.version }}.tar.gz
+
+      - name: Publish release
+        if: ${{ inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          SHA: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "release v$VERSION already exists; uploading asset"
+            gh release upload "v$VERSION" "dist/cc-lite-$VERSION.tar.gz" "dist/cc-lite-$VERSION.tar.gz.sha256" --clobber
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          cat > "$notes" <<EOF
+          Claude Code $VERSION on Termux (aarch64).
+
+          Built from Anthropic's release manifest for $VERSION. The installer fetches the
+          binary from download.claude.ai, verifies its sha256 against that manifest, and
+          patches the ELF interpreter locally. No Claude Code binary is attached here.
+
+          Install:
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | bash
+          \`\`\`
+
+          tarball sha256: \`$SHA\`
+          EOF
+          gh release create "v$VERSION" \
+            "dist/cc-lite-$VERSION.tar.gz" \
+            "dist/cc-lite-$VERSION.tar.gz.sha256" \
+            --title "Claude Code $VERSION on Termux" \
+            --notes-file "$notes"

@@ -1,0 +1,194 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# cc-lite update / bootstrap helper.
+#
+# Downloads the upstream Claude Code linux-arm64 binary from Anthropic, verifies
+# it against Anthropic's own manifest, patches its ELF interpreter for Termux's
+# glibc loader, smoke-tests it, and swaps the `current` symlink atomically.
+# Optionally refreshes the launcher and shims from a cc-lite release.
+set -u
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+ROOT="${CC_LITE_ROOT:-$PREFIX/opt/cc-lite}"
+STATE="${CC_LITE_STATE:-$PREFIX/var/lib/cc-lite}"
+REPO="${CC_LITE_UPDATE_REPO:-ryan-c-official/cc-lite-termux}"
+VERSIONS="$ROOT/versions"
+SHIMS="$ROOT/shims"
+API="https://api.github.com"
+UPSTREAM="https://downloads.claude.ai/claude-code-releases"
+GLIBC_LD="$PREFIX/glibc/lib/ld-linux-aarch64.so.1"
+PATCHELF="$PREFIX/glibc/bin/patchelf"
+CURL="curl --proto =https --tlsv1.2 -fsSL --retry 3 --retry-delay 2"
+
+bootstrap=0
+target=""
+
+say() { printf 'cc-lite: %s\n' "$*"; }
+die() { printf 'cc-lite: %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bootstrap) bootstrap=1 ;;
+    --version)
+      shift
+      [ $# -gt 0 ] || die "--version needs a value"
+      target="$1"
+      ;;
+    --skip-launcher) bootstrap=1 ;;
+    -h|--help)
+      printf 'usage: claude --update-now [--version X]\n'
+      exit 0
+      ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+
+cleanup() {
+  [ -n "${stage:-}" ] && rm -rf "$stage" 2>/dev/null || true
+  [ -n "${lock:-}" ] && rmdir "$lock" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+mkdir -p "$STATE" "$VERSIONS" "$SHIMS" "$ROOT/bin" "$ROOT/scripts" "$PREFIX/tmp"
+
+# Serialise concurrent updates; reclaim a lock left behind by a killed process.
+lock="$STATE/lock"
+if ! mkdir "$lock" 2>/dev/null; then
+  if [ -d "$lock" ] && [ $(( $(date +%s) - $(date -r "$lock" +%s 2>/dev/null || printf 0) )) -gt 600 ]; then
+    rmdir "$lock" 2>/dev/null || true
+    mkdir "$lock" 2>/dev/null || die "another update is already running"
+  else
+    die "another update is already running"
+  fi
+fi
+
+lane_val="$(cat "$ROOT/lane" 2>/dev/null || printf 'native')"
+if [ "$lane_val" = js ] && [ "$bootstrap" -eq 0 ]; then
+  say "js lane is pinned to 2.1.112 and is not updated; reinstall with CC_LITE_LANE=js to refresh"
+  exit 0
+fi
+
+# --- 1. Refresh the launcher and shims from the latest cc-lite release ------
+refresh_launcher() {
+  meta="$(mktemp "$STATE/tmp/release.XXXXXX")"
+  if ! $CURL -o "$meta" "$API/repos/$REPO/releases/latest"; then
+    say "could not read cc-lite releases; keeping the installed launcher"
+    rm -f "$meta"
+    return 0
+  fi
+  tag="$(jq -r '.tag_name // empty' "$meta" 2>/dev/null || true)"
+  asset_url="$(jq -r '.assets[]? | select(.name | test("^cc-lite-.*\\.tar\\.gz$")) | .browser_download_url' "$meta" 2>/dev/null | head -n 1)"
+  asset_digest="$(jq -r '.assets[]? | select(.name | test("^cc-lite-.*\\.tar\\.gz$")) | (.digest // empty)' "$meta" 2>/dev/null | head -n 1)"
+  if [ -z "$asset_url" ]; then
+    say "no cc-lite release tarball published yet; keeping the installed launcher"
+    rm -f "$meta"
+    return 0
+  fi
+  asset="$STATE/tmp/cc-lite-launcher.tar.gz"
+  if ! $CURL -o "$asset" "$asset_url"; then
+    say "could not download the cc-lite launcher release; keeping the installed one"
+    rm -f "$meta"
+    return 0
+  fi
+  if [ -n "$asset_digest" ]; then
+    got="$(sha256sum "$asset" | awk '{print $1}')"
+    case "$asset_digest" in
+      "sha256:$got") ;;
+      *) say "launcher tarball digest mismatch; keeping the installed one"; rm -f "$meta" "$asset"; return 0 ;;
+    esac
+  fi
+  unpack="$STATE/tmp/unpack"
+  rm -rf "$unpack"
+  mkdir -p "$unpack"
+  tar -xzf "$asset" -C "$unpack" || { say "could not unpack launcher release"; rm -f "$meta" "$asset"; return 0; }
+  [ -f "$unpack/bin/cc-lite" ] && install -m 0755 "$unpack/bin/cc-lite" "$ROOT/bin/cc-lite"
+  [ -d "$unpack/shims" ] && cp -f "$unpack/shims/"*.so "$SHIMS/" 2>/dev/null || true
+  if [ -d "$unpack/scripts" ]; then
+    for f in "$unpack/scripts/"*; do
+      [ -f "$f" ] || continue
+      install -m 0755 "$f" "$ROOT/scripts/$(basename "$f")"
+    done
+  fi
+  printf '%s\n' "${tag#v}" >"$ROOT/VERSION"
+  rm -rf "$unpack" "$asset" "$meta"
+  say "launcher updated to cc-lite ${tag#v}"
+}
+
+if [ "$bootstrap" -eq 0 ]; then
+  refresh_launcher
+fi
+
+# --- 2. Resolve the upstream Claude Code version -----------------------------
+if [ -z "$target" ]; then
+  target="${CC_LITE_VERSION:-${CC_LITE_PIN:-}}"
+fi
+if [ -z "$target" ]; then
+  target="$($CURL "$UPSTREAM/latest" | tr -d '[:space:]')"
+fi
+[ -n "$target" ] || die "could not determine the latest Claude Code version"
+say "claude $target"
+
+# --- 3. Fetch Anthropic's manifest and find the linux-arm64 entry ------------
+manifest="$STATE/tmp/manifest.json"
+$CURL -o "$manifest" "$UPSTREAM/$target/manifest.json" || die "could not fetch the manifest for claude $target"
+checksum="$(jq -r '.platforms["linux-arm64"].checksum // empty' "$manifest" 2>/dev/null || true)"
+[ -n "$checksum" ] || die "manifest for claude $target has no linux-arm64 checksum"
+rm -f "$manifest"
+
+dest="$VERSIONS/$target"
+
+install_claude() {
+  stage="$VERSIONS/.tmp-$target-$$"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  bin="$stage/claude"
+  say "downloading claude $target (linux-arm64)"
+  $CURL -o "$bin" "$UPSTREAM/$target/linux-arm64/claude" || die "download failed"
+  got="$(sha256sum "$bin" | awk '{print $1}')"
+  [ "$got" = "$checksum" ] || die "sha256 mismatch (expected $checksum, got $got)"
+  say "checksum ok"
+  [ -f "$PATCHELF" ] || die "patchelf is missing (pkg install patchelf-glibc)"
+  [ -f "$GLIBC_LD" ] || die "glibc loader is missing (pkg install glibc-runner)"
+  LD_PRELOAD='' "$PATCHELF" --set-interpreter "$GLIBC_LD" "$bin" || die "patchelf failed"
+  chmod 0755 "$bin"
+  printf '%s\n' "$target" >"$stage/VERSION"
+
+  # Smoke test in the environment the launcher will use.
+  if [ "${CC_LITE_SKIP_SMOKE:-0}" != 1 ]; then
+    out="$(LD_PRELOAD="$SHIMS/uname.so:$SHIMS/resolv.so:$SHIMS/execpath.so" \
+      CLAUDE_CODE_EXECPATH="$bin" TMPDIR="${TMPDIR:-$PREFIX/tmp}" \
+      DISABLE_AUTOUPDATER=1 timeout 60 "$bin" --version 2>&1 || true)"
+    case "$out" in
+      *"$target"*) say "smoke test ok: $out" ;;
+      *) die "smoke test failed for claude $target: ${out:-no output}" ;;
+    esac
+  fi
+
+  cur="$(readlink "$VERSIONS/current" 2>/dev/null || true)"
+  [ -n "$cur" ] && [ "$cur" != "$target" ] || true
+  rm -rf "$dest"
+  mv "$stage" "$dest"
+  stage=""
+
+  if [ -n "$cur" ] && [ "$cur" != "$target" ] && [ -d "$VERSIONS/$cur" ]; then
+    ln -sfn "$cur" "$VERSIONS/previous"
+  fi
+  ln -sfn "$target" "$VERSIONS/current"
+  say "installed claude $target"
+}
+
+if [ -d "$dest" ] && [ -f "$dest/claude" ] && [ "${CC_LITE_FORCE:-0}" != 1 ]; then
+  cur="$(readlink "$VERSIONS/current" 2>/dev/null || true)"
+  if [ "$cur" != "$target" ]; then
+    if [ -n "$cur" ] && [ -d "$VERSIONS/$cur" ]; then
+      ln -sfn "$cur" "$VERSIONS/previous"
+    fi
+    ln -sfn "$target" "$VERSIONS/current"
+  fi
+  say "claude $target is already installed"
+else
+  install_claude
+fi
+
+printf 'native\n' >"$ROOT/lane"
+say "done - run: claude"
