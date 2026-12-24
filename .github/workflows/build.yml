@@ -38,6 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Make workspace writable for the Termux container
+        run: chmod -R a+rwX .
+
       - name: Resolve version
         id: ver
         run: |

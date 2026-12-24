@@ -21,8 +21,10 @@ SSL_CERT_PATH="$PREFIX/etc/tls/cert.pem"
 RESOLV_SRC="/etc/resolv.conf"
 RESOLV_DST="$PREFIX/etc/resolv.conf"
 
-[ -x "$LINKER" ] || LINKER="$(command -v ld.lld || true)"
-[ -n "$LINKER" ] || { echo "build-shims: ld.lld not found" >&2; exit 1; }
+case "$LINKER" in
+  */*) [ -x "$LINKER" ] || { echo "build-shims: linker not found: $LINKER" >&2; exit 1; } ;;
+  *) LINKER="$(command -v "$LINKER" || true)"; [ -n "$LINKER" ] || { echo "build-shims: linker not found" >&2; exit 1; } ;;
+esac
 
 build="$out/.build"
 mkdir -p "$out" "$build"
