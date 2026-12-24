@@ -32,8 +32,9 @@ mkdir -p "$out" "$build"
 compile_shim() {
   name="$1"
   shift
-  "$CC" -c -O2 -Wall -Wextra -Werror -fPIC -fno-stack-protector "$@" \
-    -Wno-missing-attributes -o "$build/$name.o" "$root/shims/$name.c"
+  # shellcheck disable=SC2086
+  "$CC" -c -O2 -Wall -Wextra -Werror -fPIC -fno-stack-protector ${EXTRA_CFLAGS:-} "$@" \
+    -o "$build/$name.o" "$root/shims/$name.c"
   "$LINKER" -shared -o "$out/$name.so" "$build/$name.o"
 }
 
