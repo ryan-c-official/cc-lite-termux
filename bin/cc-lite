@@ -115,6 +115,7 @@ setup_env() {
   # Endpoint profile written by cc-switch (managed ANTHROPIC_* keys only).
   ep_env="${CC_LITE_ENDPOINT_ENV:-$HOME/.config/cc-lite/active.env}"
   if [ -f "$ep_env" ]; then
+    # shellcheck disable=SC1090
     . "$ep_env"
   fi
 }
